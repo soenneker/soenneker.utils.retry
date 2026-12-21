@@ -6,12 +6,14 @@ namespace Soenneker.Utils.Retry;
 public sealed class Backoff
 {
     private static readonly TimeSpan MaxDelay = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
-    private readonly Func<int, TimeSpan> _delay;
+    private readonly object? _schedule;
 
-    private Backoff(Func<int, TimeSpan> delay) => _delay = delay;
+    private Backoff() { }
+    private Backoff(Func<int, TimeSpan> delay) => _schedule = delay;
+    private Backoff(BackoffSchedule schedule) => _schedule = schedule;
 
     /// <summary>Retry immediately.</summary>
-    public static Backoff None { get; } = new(static _ => TimeSpan.Zero);
+    public static Backoff None { get; } = new();
 
     /// <summary>Double a 250 ms delay up to 30 seconds, with equal jitter.</summary>
     public static Backoff Default { get; } = Exponential(TimeSpan.FromMilliseconds(250), maxDelay: TimeSpan.FromSeconds(30), jitter: Jitter.Equal);
@@ -20,7 +22,7 @@ public sealed class Backoff
     public static Backoff Constant(TimeSpan delay)
     {
         Validate(delay);
-        return new Backoff(_ => delay);
+        return new Backoff(new BackoffSchedule(delay));
     }
 
     /// <summary>Multiply the initial delay by the factor after each retry. Apply the cap before jitter.</summary>
@@ -37,20 +39,7 @@ public sealed class Backoff
         if (baseDelay == TimeSpan.Zero)
             return None;
 
-        return new Backoff(attempt =>
-        {
-            double scaled = factor == 2
-                ? Math.ScaleB(baseDelay.Ticks, attempt - 1)
-                : baseDelay.Ticks * Math.Pow(factor, attempt - 1);
-            double ticks = Math.Min(cap.Ticks, scaled);
-            double scale = jitter switch
-            {
-                Jitter.Full => Random.Shared.NextDouble(),
-                Jitter.Equal => (1 + Random.Shared.NextDouble()) / 2,
-                _ => 1
-            };
-            return TimeSpan.FromTicks((long)(ticks * scale));
-        });
+        return new Backoff(new BackoffSchedule(baseDelay, factor, cap, jitter));
     }
 
     /// <summary>Compute a delay from the one-based retry number.</summary>
@@ -60,10 +49,12 @@ public sealed class Backoff
     public TimeSpan GetDelay(int attempt)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(attempt, 1);
-        if (ReferenceEquals(this, None))
+        if (_schedule is null)
             return TimeSpan.Zero;
+        if (_schedule is BackoffSchedule schedule)
+            return schedule.GetDelay(attempt);
 
-        TimeSpan delay = _delay(attempt);
+        TimeSpan delay = ((Func<int, TimeSpan>)_schedule)(attempt);
         Validate(delay);
         return delay;
     }
