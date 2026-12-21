@@ -39,7 +39,10 @@ public sealed class Backoff
 
         return new Backoff(attempt =>
         {
-            double ticks = Math.Min(cap.Ticks, baseDelay.Ticks * Math.Pow(factor, attempt - 1));
+            double scaled = factor == 2
+                ? Math.ScaleB(baseDelay.Ticks, attempt - 1)
+                : baseDelay.Ticks * Math.Pow(factor, attempt - 1);
+            double ticks = Math.Min(cap.Ticks, scaled);
             double scale = jitter switch
             {
                 Jitter.Full => Random.Shared.NextDouble(),
